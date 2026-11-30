@@ -9,14 +9,14 @@ Written 2026-11-30, after Heidi's access ended. Everything here is rebuilt from 
 | The FICS code, branch `GMB` | `git clone` from `AkbasLab/FICSAgenticDroneSim` (done by `setup_machine.sh`) |
 | CarlaAir (the sim) and its `carlaair` command | the lab installs it; Heidi had it under `/mnt/newhome/carlaair`. Ask Taner or IT where it is on this machine |
 | Python env `NavRL` (3.10, CPU torch) | `setup_machine.sh` |
-| NavRL's `quick-demos` and its checkpoint | laptop folder `C:\Engineering\Research\new-machine-setup\NavRL\quick-demos` (copy it over), else cloned from GitHub (the public checkpoint may differ from the one used on Heidi) |
+| NavRL's `quick-demos` and its checkpoint | cloned from `github.com/Zhefan-Xu/NavRL` by `setup_machine.sh` (Heidi's copy came from there too). The laptop folder `C:\Engineering\Research\new-machine-setup\NavRL\quick-demos` is a spare if GitHub is blocked; its extra files (`navrl_spike*.py`, `*_results.json`) are our own experiments and the demo does not need them |
 | Sim settings: six drones plus the lidar | `airsim-settings.json` in this folder (from the 2026-11-08 Heidi backup) |
 | Launch and demo scripts | this folder and `../live_runs/` (copied into `~` by `setup_machine.sh`) |
 
 ## Steps (about 30 minutes plus downloads)
 
-1. **Get the files onto the machine.** Open a terminal on the lab machine (or ssh in once IT allows it). Copy the laptop's `new-machine-setup\NavRL\quick-demos` folder over by USB or OneDrive. Clone the repo if you prefer to do it by hand: `git clone --branch GMB https://github.com/AkbasLab/FICSAgenticDroneSim.git ~/FICSAgenticDroneSim`.
-2. **Run the setup:** `cd ~/FICSAgenticDroneSim/scripts/setup && bash setup_machine.sh /path/to/quick-demos`. It clones or updates the repo, makes the `NavRL` conda env, installs the packages, puts NavRL, the settings and the scripts in the right places, and tells you what is missing.
+1. **Get the files onto the machine.** Open a terminal on the lab machine (or ssh in once IT allows it). Clone the repo (NavRL needs no carrying: the setup fetches it from GitHub): `git clone --branch GMB https://github.com/AkbasLab/FICSAgenticDroneSim.git ~/FICSAgenticDroneSim`.
+2. **Run the setup:** `cd ~/FICSAgenticDroneSim/scripts/setup && bash setup_machine.sh` (pass the laptop's quick-demos folder as an argument only if GitHub is blocked). It clones or updates the repo, makes the `NavRL` conda env, installs the packages, puts NavRL, the settings and the scripts in the right places, and tells you what is missing.
 3. **Check it:** `bash ~/check_setup.sh`. Every line should say OK. The tests it runs are `test_plan3d`, `test_leg_planner`, `test_evade`, `test_navrl_profile` (a quick sign that torch and NavRL load).
 4. **Start the sim and fly the demo:** `bash ~/go_random.sh T1` (plain crowd) or `bash ~/go_random.sh T1 auto` (autonomous crowd). It restarts the sim headless, flies 10 targets and writes `~/live_rand_T1.json`, `.log` and the video `~/recordings/rand_T1_view.mp4`.
 5. **Compare with the known result.** The last Heidi run (R47, autonomous crowd) flew 10 targets in about 204 s with no collisions; the plain crowd (R43) took about 142 s. A new machine's GPU and CPU change timing, so expect different seconds, not different behaviour. Record the machine, date and the result in a new run entry (`phases/RUN_LEDGER.md`).
