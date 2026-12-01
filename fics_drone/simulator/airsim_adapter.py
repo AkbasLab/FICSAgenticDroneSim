@@ -11,6 +11,7 @@ altitude as ground level, and a later land() would disarm mid-air.
 """
 
 import math
+import os
 import queue
 import threading
 import time
@@ -70,6 +71,7 @@ RPC_READ_TIMEOUT_S = 10.0
 # command toward the target instead. The skill loop already calls start_hover() once the drone is within
 # its tolerance, so the velocity command only has to start the motion.
 SHORT_MOVE_M = 4.5
+FACE_MIN_SPEED_MPS = 0.6   # with AIRSIM_FACE_HEADING=1 the aircraft turns to its direction of flight only when it moves faster than this
 VELOCITY_HOLD_S = 0.6   # a velocity command lapses (the aircraft hovers) this long after the last refresh, so a stalled
                         # caller leaves it stopping, not flying on
 SHORT_MOVE_SPEED_MPS = 1.0   # 2.0 left the drone creeping 1.0-1.3 m after arrival, enough to fail a 1 m hold; 1.0 creeps 0.5-0.6 m
@@ -212,6 +214,18 @@ class AirSimVehicleAdapter(VehicleAdapter):
     def start_velocity(self, vx, vy, vz=0.0):
         """Fly at (vx, vy) m/s horizontally and vz m/s UP (height is up here, NED z is down). The caller refreshes it
         every control tick; it lapses after VELOCITY_HOLD_S."""
+        if os.environ.get("AIRSIM_FACE_HEADING") == "1":
+            # turn the aircraft to face the way it flies (off by default: every earlier result was flown with the yaw left alone). The planner reads the
+            # aircraft's yaw and turns the lidar points into the local frame, so a turning aircraft is handled; below FACE_MIN_SPEED_MPS it keeps its heading.
+            import airsim as _airsim
+            if math.hypot(vx, vy) >= FACE_MIN_SPEED_MPS:
+                self._face_yaw_deg = math.degrees(math.atan2(vy, vx))      # NED: 0 is +x, positive turns toward +y
+            yaw = getattr(self, "_face_yaw_deg", None)
+            if yaw is not None:
+                with self._lock:
+                    self.client.moveByVelocityAsync(vx, vy, -vz, VELOCITY_HOLD_S, _airsim.DrivetrainType.MaxDegreeOfFreedom,
+                                                    _airsim.YawMode(False, yaw), vehicle_name=self.vehicle_name)
+                return
         with self._lock:
             self.client.moveByVelocityAsync(vx, vy, -vz, VELOCITY_HOLD_S, vehicle_name=self.vehicle_name)
 

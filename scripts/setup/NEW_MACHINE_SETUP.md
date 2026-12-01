@@ -94,7 +94,9 @@ cat ~/.carlaair/ports.env                          # appears once the sim is up;
 - Another user's sim on the same machine can hold the ports. `ss -ltn | head -30` shows what is listening; the launcher picks per-user ports, so two users normally do not clash.
 - Give the sim more time: `bash ~/restart_sim.sh` waits up to two minutes for the ports file. On a slow first start run it twice.
 
-### 5. `check_setup.sh` shows `FAIL import carla` or `import airsim`
+### 5. `check_setup.sh` shows `FAIL import carla` or `import airsim`, or the demo aborts on connect
+
+**A pip `carla` can import fine and still be the wrong build.** The sim is a custom build; with the pip package the script died at connect with `Version mismatch` and an assertion abort (seen on the laptop). The matching client ships with the sim: on Windows `...\CarlaAir-v0.1.7-Windows11-x86_64\PythonAPI\carla\dist\carla-0.9.16-cp310-cp310-win_amd64.whl`, installed with `pip install --force-reinstall --no-deps <that wheel>`. On Linux look for the same `dist` folder under the CarlaAir install, or use the borrow route below.
 
 Try these in order, in the `NavRL` env (`conda activate NavRL`):
 
@@ -127,11 +129,11 @@ NavRL's demo code uses old library names, so versions matter. Look at what you h
 conda activate NavRL
 python -c "import torch, torchrl, tensordict; print(torch.__version__, torchrl.__version__, tensordict.__version__)"
 pip install "numpy<2"                                          # numpy 2 breaks the old torch
-pip install --index-url https://download.pytorch.org/whl/cpu torch==2.1.2
-pip install torchrl==0.2.1 tensordict==0.2.1
+pip install --index-url https://download.pytorch.org/whl/cpu torch==2.3.1
+pip install torchrl==0.4.0 tensordict==0.4.0
 ```
 
-Still failing? Try the older pair, then the next: `torchrl==0.2.0 tensordict==0.2.0`, then `torch==2.0.1 torchrl==0.1.1 tensordict==0.1.2`. **(unverified)** Whichever pair works, write it down in this file: Heidi's environment was never recorded. Then check the policy loads:
+Still failing? Neighbouring versions are the next thing to try (`torch 2.4.1 / torchrl 0.5.0 / tensordict 0.5.0`). **(unverified)** Whichever set works, write it down in this file. Then check the policy loads:
 
 ```bash
 cd ~/NavRL/quick-demos && python -c "import agent, ppo, utils; print('policy modules ok')"

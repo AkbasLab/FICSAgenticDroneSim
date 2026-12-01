@@ -48,10 +48,13 @@ ap.add_argument("--peds", type=int, default=10)
 ap.add_argument("--cars", type=int, default=8)
 ap.add_argument("--seed", type=int, default=7)
 ap.add_argument("--guard-range", type=float, default=2.5, help="a moving body only holds a leg back at the start if it is this near")
+ap.add_argument("--follow-window", action="store_true", help="watch in the normal CarlaAir window: the vehicle that window chases (SimpleFlight) is moved along with the drone")
+ap.add_argument("--follow", action="store_true", help="show the drone camera in its own window (for watching live; no video is written)")
 ap.add_argument("--targets", type=int, default=8, help="stop after this many targets (0 = until --max-seconds)")
 ap.add_argument("--max-seconds", type=float, default=240.0)
 ap.add_argument("--min-dist", type=float, default=14.0)
 ap.add_argument("--max-dist", type=float, default=45.0)
+ap.add_argument("--drone", default="Drone3", help="scenario drone to fly; Drone1 is the vehicle the CarlaAir window follows")
 ap.add_argument("--A", default="240,-233.0")      # where the drone starts on the sidewalk
 ap.add_argument("--T1", default="196,-233.3")     # first target, on the sidewalk
 ap.add_argument("--T2", default="203.0,-248.0")     # second target, across the traffic
@@ -70,14 +73,15 @@ client.set_timeout(20.0)
 world = client.get_world()
 movers = CarlaMovers(world, origin=(SX, SY), refresh_s=0.1)
 scenario = load_scenario(os.path.expanduser("~/FICSAgenticDroneSim/configs/missions/full_map_001.json"))
-spec = next(d for d in scenario.drones if d.name == "Drone3")
+VEH = "SimpleFlight" if args.drone == "Drone1" else args.drone      # the simulator's name for that vehicle
+spec = next(d for d in scenario.drones if d.name == args.drone)
 ox, oy, _ = spec.spawn_offset
-adapter = AirSimVehicleAdapter("Drone3")
+adapter = AirSimVehicleAdapter(VEH)
 planner = NavRLPlanner()
 planner._load()      # the policy is loaded first, before any other thread or simulator connection exists
 bus = MessageBus()
-agent = PersistentAgent(adapter, scenario, spec.sector, spec.spawn_offset, spec.battery_s, drone_name="Drone3",
-                        link=AgentLink(bus, "Drone3"), cruise_height=args.height, leg_planner=planner, leg_timeout_s=90.0)
+agent = PersistentAgent(adapter, scenario, spec.sector, spec.spawn_offset, spec.battery_s, drone_name=args.drone,
+                        link=AgentLink(bus, args.drone), cruise_height=args.height, leg_planner=planner, leg_timeout_s=90.0)
 planner.movers_fn = movers.snapshot
 agent.guardian.limits.moving_fn = movers.snapshot
 LIM = agent.guardian.limits
@@ -244,7 +248,9 @@ def populate():
             crowd.points.append(loc)
     print("sidewalk points found:", len(crowd.points), "after", tries, "tries", flush=True)
     for i in range(args.peds):
-        if not crowd.points or not crowd.add_walker(walker_bps[i % len(walker_bps)], crowd.points[(i * 7) % len(crowd.points)]):
+        _ax, _ay = [float(v) for v in args.A.split(',')]
+        _far = [p for p in crowd.points if math.hypot(p.x - SX - _ax, p.y - SY - _ay) > 10.0] or crowd.points
+        if not crowd.points or not crowd.add_walker(walker_bps[i % len(walker_bps)], _far[(i * 7) % len(_far)]):
             print("walker spawn failed", i, flush=True)
 
 
@@ -259,7 +265,7 @@ def sampler():
     while not stop.is_set():
         try:
             x, y, z = adapter.get_position()
-            info = cl.simGetCollisionInfo("Drone3")
+            info = cl.simGetCollisionInfo(VEH)
             objs = [(o.name, o.kind, round(o.x, 2), round(o.y, 2), o.radius, o.height, o.half_width, o.half_length, round(o.yaw, 3))
                     for o in movers.snapshot()]
             samples.append((round(time.monotonic() - t0, 2), round(x + ox, 2), round(y + oy, 2), round(z, 2), bool(info.has_collided), objs,
@@ -321,10 +327,59 @@ class MapBoxes:
     segment_hits = TreeBoxes.segment_hits
 
 
+class _ShowWriter:
+    # replaces the video writer: each camera frame goes to an OpenCV window (called from the one pump thread; press q in the window to close it)
+    def add(self, image):
+        import numpy as _np, cv2 as _cv2
+        frame = _np.frombuffer(image.raw_data, dtype=_np.uint8).reshape((image.height, image.width, 4))[:, :, :3]
+        _cv2.imshow('FICS drone view (q closes)', frame)
+        _cv2.waitKey(1)
+    def close(self):
+        try:
+            import cv2 as _cv2
+            _cv2.destroyAllWindows()
+        except Exception:
+            pass
+        return None
+class _NoWriter:
+    def add(self, image): pass
+    def close(self): return None
+class _ChaseVehicle:
+    # The CarlaAir window chases SimpleFlight, not the demo's drone (Drone3). Moving SimpleFlight (collisions off) to 3 m above Drone3,
+    # facing the way the film camera looks, makes the window chase our drone. The CARLA spectator is set too, in case the window uses it.
+    ac = None
+    def _init(self):          # made on first use, in the thread that uses it (an AirSim client is not shared between threads)
+        import airsim as _as
+        self._as = _as
+        self.ac = _as.MultirotorClient()
+        self.ac.confirmConnection()
+        # each vehicle's own frame starts at its spawn offset (scenario spawn_offset = the vehicle's X, Y in the AirSim settings); SimpleFlight is Drone1
+        d1 = next(d for d in scenario.drones if d.name == 'Drone1')
+        self.off = (d1.spawn_offset[0], d1.spawn_offset[1])
+        self.ground = self.ac.simGetVehiclePose('SimpleFlight').position.z_val       # its height reading on the ground (it is idle there until moved)
+    def set_transform(self, t):
+        world.get_spectator().set_transform(t)
+        me = LASTPOSE.get('me')
+        if me is None:
+            return
+        if self.ac is None:
+            self._init()
+        mx, my = me[0] - SX, me[1] - SY          # mission frame; this vehicle's own x, y are those minus its spawn offset
+        height = me[2] - GZ - 0.15 + 3.0         # 3 m above the demo's drone
+        pose = self._as.Pose(self._as.Vector3r(mx - self.off[0], my - self.off[1], self.ground - height),
+                             self._as.to_quaternion(0.0, 0.0, math.radians(t.rotation.yaw)))
+        self.ac.simSetVehiclePose(pose, True, 'SimpleFlight')
+    def listen(self, cb): pass
+    def stop(self): pass
+    def destroy(self): pass
+
 def start_film(tag):
     os.makedirs(OUT_DIR, exist_ok=True)
     cam = world.spawn_actor(camera_blueprint(world, tick=1.0 / FPS), carla.Transform(carla.Location(217 + SX, -149 + SY, 8)))
-    writer = PipeWriter(os.path.join(OUT_DIR, f"{tag}_view.mp4"))
+    writer = _ShowWriter() if args.follow else (_NoWriter() if args.follow_window else PipeWriter(os.path.join(OUT_DIR, f"{tag}_view.mp4")))
+    if args.follow_window:
+        cam.destroy()
+        cam, writer = _ChaseVehicle(), _NoWriter()
     q, halt = queue.Queue(), threading.Event()
     cam.listen(q.put)
     trees = MapBoxes(LIM.obstacles)
@@ -668,6 +723,8 @@ def next_target(pos, done, pools, last_kind, force_kind=None):
 
 from fics_drone.core.evade import evasion_velocity
 EVADE_ON = os.environ.get("AGENT_EVADE", "1") != "0"
+AUTO_LIFT = os.environ.get("EVADE_LIFT", "1") != "0"      # step up over a walker as well as aside
+EVADE_SPEED = float(os.environ.get("EVADE_SPEED", "1.3"))
 FLOW = os.environ.get("DEMO_FLOW", "1") != "0"      # fly through each target and straight on to the next, instead of stopping on it
 
 
@@ -691,7 +748,25 @@ def lift_clear():
 
 def _evade(pos_world):
     z = pos_world[2]
-    return evasion_velocity(pos_world, movers.snapshot(), speed_mps=1.3, horizon_s=1.5, clear_m=0.8, blocked_fn=lambda x, y: (not clear_of_things(x, y, (z,), 0.8)) or (z < 3.0 and ROAD_Y[0] < y < ROAD_Y[1] and REGION[0] < x < REGION[1]))
+    step = _evade_xy(pos_world)
+    if step is not None and z < 3.2 and AUTO_LIFT and any(m.kind == "pedestrian" and math.hypot(m.x - pos_world[0], m.y - pos_world[1]) < 2.6 and z < m.height + 1.5 for m in movers.snapshot()):
+        return (step[0], step[1], 1.6)       # a walker closing on a low aircraft: up and over as well as aside (a walker moves faster than the aircraft sidesteps)
+    return step
+
+
+def _evade_xy(pos_world):
+    z = pos_world[2]
+    px, py = pos_world[0], pos_world[1]
+
+    def blocked(x, y):
+        # the whole way of the sidestep is checked (the aircraft covers EVADE_SPEED metres a second, so a point 1.5 m on can be past a pole it brushes on the way),
+        # with room for the airframe (0.5 m) plus 0.5 m: a sidestep that held the aircraft 0.3 m from a street light hit it (R46)
+        for f in (0.25, 0.5, 0.75, 1.0):
+            xi, yi = px + (x - px) * f, py + (y - py) * f
+            if not clear_of_things(xi, yi, (z,), 1.0):
+                return True
+        return z < 3.0 and ROAD_Y[0] < y < ROAD_Y[1] and REGION[0] < x < REGION[1]
+    return evasion_velocity(pos_world, movers.snapshot(), speed_mps=EVADE_SPEED, horizon_s=1.5, clear_m=0.8, blocked_fn=blocked)
 
 
 def evade_hold(seconds):
@@ -703,7 +778,7 @@ def evade_hold(seconds):
         if step is None:
             adapter.start_hover()
         else:
-            adapter.start_velocity(float(step[0]), float(step[1]), 0.0)
+            adapter.start_velocity(float(step[0]), float(step[1]), float(step[2]) if len(step) > 2 else 0.0)
         time.sleep(0.1)
     adapter.start_hover()
 
@@ -827,17 +902,17 @@ try:
     import airsim
     asc = airsim.MultirotorClient()
     asc.confirmConnection()
-    pose = asc.simGetVehiclePose("Drone3")
+    pose = asc.simGetVehiclePose(VEH)
     pose.position.x_val, pose.position.y_val, pose.position.z_val = A[0] - ox, A[1] - oy, args.height
     pose.orientation = airsim.to_quaternion(0.0, 0.0, math.pi)
-    asc.simSetVehiclePose(pose, True, "Drone3")
+    asc.simSetVehiclePose(pose, True, VEH)
     time.sleep(1.5)
     go_to_waypoint(adapter, A[0] - ox, A[1] - oy, args.height)
     agent.belief.position = adapter.get_position()
-    time.sleep(8.0)
+    evade_hold(8.0)      # settling on the start spot: still steps aside (and up) for a walker
     del samples[:]
-    if args.film:
-        finish_film = start_film(args.film)
+    if args.film or args.follow or args.follow_window:
+        finish_film = start_film(args.film or 'follow')
         time.sleep(1.0)
     done, done_kinds, begun = [], [], time.monotonic()
     force, tries, roof_now = None, 0, None

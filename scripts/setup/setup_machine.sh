@@ -28,8 +28,8 @@ source "$CONDA_SH"
 if ! conda env list | awk '{print $1}' | grep -qx NavRL; then conda create -y -n NavRL python=3.10; fi
 conda activate NavRL
 # NavRL's quick-demos use the old torchrl/tensordict names (CompositeSpec, tensordict.tensordict); CPU is enough for the policy.
-pip install --index-url https://download.pytorch.org/whl/cpu torch==2.1.2
-pip install torchrl==0.2.1 tensordict==0.2.1 einops numpy scipy pytest opencv-python msgpack-rpc-python
+pip install --index-url https://download.pytorch.org/whl/cpu torch==2.3.1
+pip install "numpy<2" torchrl==0.4.0 tensordict==0.4.0 einops numpy scipy pytest opencv-python msgpack-rpc-python
 pip install airsim carla==0.9.16 || echo "carla/airsim pip install failed: see NEW_MACHINE_SETUP.md, 'borrow the sim client from the CarlaAir environment'"
 
 say "4. NavRL quick-demos in ~/NavRL"

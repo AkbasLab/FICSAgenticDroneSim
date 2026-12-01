@@ -405,8 +405,8 @@ try:
     agent.belief.position = adapter.get_position()
     evade_hold(8.0)      # settling on the start spot: still steps aside (and up) for a walker
     del samples[:]
-    if args.film:
-        finish_film = start_film(args.film)
+    if args.film or args.follow or args.follow_window:
+        finish_film = start_film(args.film or 'follow')
         time.sleep(1.0)
     done, done_kinds, begun = [], [], time.monotonic()
     force, tries, roof_now = None, 0, None

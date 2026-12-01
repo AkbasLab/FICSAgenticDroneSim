@@ -1,8 +1,10 @@
 import os
-home = os.path.expanduser("~")
+home = os.path.dirname(os.path.abspath(__file__))      # reads live_big7.py and rand_tail.txt next to this file, writes the generated scripts there
 src = open(os.path.join(home, "live_big7.py")).read()
 head = src.split("A, T1, T2 = parse(args.A), parse(args.T1), parse(args.T2)")[0]
 head = head.replace('ap.add_argument("--A", default="240,-233.0")',
+    'ap.add_argument("--follow-window", action="store_true", help="watch in the normal CarlaAir window: the vehicle that window chases (SimpleFlight) is moved along with the drone")\n'
+    'ap.add_argument("--follow", action="store_true", help="show the drone camera in its own window (for watching live; no video is written)")\n'
     'ap.add_argument("--targets", type=int, default=8, help="stop after this many targets (0 = until --max-seconds)")\n'
     'ap.add_argument("--max-seconds", type=float, default=240.0)\n'
     'ap.add_argument("--min-dist", type=float, default=14.0)\n'
@@ -29,6 +31,68 @@ _grow_src = (
 )
 head = head.replace('print("map keep-outs:"', _grow_src + 'print("map keep-outs:"', 1)
 head = head.replace('leg_timeout_s=300.0', 'leg_timeout_s=90.0')
+
+# --follow: show the film camera's chase view live in its own window (no video file); the sim window itself does not follow the demo's drone
+_follow_src = chr(10).join([
+    "class _ShowWriter:",
+    "    # replaces the video writer: each camera frame goes to an OpenCV window (called from the one pump thread; press q in the window to close it)",
+    "    def add(self, image):",
+    "        import numpy as _np, cv2 as _cv2",
+    "        frame = _np.frombuffer(image.raw_data, dtype=_np.uint8).reshape((image.height, image.width, 4))[:, :, :3]",
+    "        _cv2.imshow('FICS drone view (q closes)', frame)",
+    "        _cv2.waitKey(1)",
+    "    def close(self):",
+    "        try:",
+    "            import cv2 as _cv2",
+    "            _cv2.destroyAllWindows()",
+    "        except Exception:",
+    "            pass",
+    "        return None",
+    "class _NoWriter:",
+    "    def add(self, image): pass",
+    "    def close(self): return None",
+    "class _ChaseVehicle:",
+    "    # The CarlaAir window chases SimpleFlight, not the demo's drone (Drone3). Moving SimpleFlight (collisions off) to 3 m above Drone3,",
+    "    # facing the way the film camera looks, makes the window chase our drone. The CARLA spectator is set too, in case the window uses it.",
+    "    ac = None",
+    "    def _init(self):          # made on first use, in the thread that uses it (an AirSim client is not shared between threads)",
+    "        import airsim as _as",
+    "        self._as = _as",
+    "        self.ac = _as.MultirotorClient()",
+    "        self.ac.confirmConnection()",
+    "        # each vehicle's own frame starts at its spawn offset (scenario spawn_offset = the vehicle's X, Y in the AirSim settings); SimpleFlight is Drone1",
+    "        d1 = next(d for d in scenario.drones if d.name == 'Drone1')",
+    "        self.off = (d1.spawn_offset[0], d1.spawn_offset[1])",
+    "        self.ground = self.ac.simGetVehiclePose('SimpleFlight').position.z_val       # its height reading on the ground (it is idle there until moved)",
+    "    def set_transform(self, t):",
+    "        world.get_spectator().set_transform(t)",
+    "        me = LASTPOSE.get('me')",
+    "        if me is None:",
+    "            return",
+    "        if self.ac is None:",
+    "            self._init()",
+    "        mx, my = me[0] - SX, me[1] - SY          # mission frame; this vehicle's own x, y are those minus its spawn offset",
+    "        height = me[2] - GZ - 0.15 + 3.0         # 3 m above the demo's drone",
+    "        pose = self._as.Pose(self._as.Vector3r(mx - self.off[0], my - self.off[1], self.ground - height),",
+    "                             self._as.to_quaternion(0.0, 0.0, math.radians(t.rotation.yaw)))",
+    "        self.ac.simSetVehiclePose(pose, True, 'SimpleFlight')",
+    "    def listen(self, cb): pass",
+    "    def stop(self): pass",
+    "    def destroy(self): pass",
+    "", ""])
+_cam_a = chr(10).join([
+    "cam = world.spawn_actor(camera_blueprint(world, tick=1.0 / FPS), carla.Transform(carla.Location(217 + SX, -149 + SY, 8)))",
+    "    writer = PipeWriter(os.path.join(OUT_DIR, f\"{tag}_view.mp4\"))"])
+_cam_b = chr(10).join([
+    "cam = world.spawn_actor(camera_blueprint(world, tick=1.0 / FPS), carla.Transform(carla.Location(217 + SX, -149 + SY, 8)))",
+    "    writer = _ShowWriter() if args.follow else (_NoWriter() if args.follow_window else PipeWriter(os.path.join(OUT_DIR, f\"{tag}_view.mp4\")))",
+    "    if args.follow_window:",
+    "        cam.destroy()",
+    "        cam, writer = _ChaseVehicle(), _NoWriter()"])
+assert _cam_a in head
+head = head.replace(_cam_a, _cam_b, 1)
+head = head.replace("def start_film(tag):", _follow_src + "def start_film(tag):", 1)
+
 # nobody starts on the drone's take-off spot: a pedestrian spawned on it walked into the aircraft at the start of a run
 _a = "if not crowd.points or not crowd.add_walker(walker_bps[i % len(walker_bps)], crowd.points[(i * 7) % len(crowd.points)]):"
 _b = chr(10).join([
@@ -38,6 +102,18 @@ _b = chr(10).join([
 assert _a in head
 head = head.replace(_a, _b, 1)
 tail = open(os.path.join(home, "rand_tail.txt")).read()
+
+# --drone: which scenario drone flies (default Drone3). Drone1 is the sim's first vehicle, "SimpleFlight", the one the CarlaAir window chases,
+# so flying it lets you watch in the normal window.
+head = head.replace('ap.add_argument("--A", default="240,-233.0")', 'ap.add_argument("--drone", default="Drone3", help="scenario drone to fly; Drone1 is the vehicle the CarlaAir window follows")\nap.add_argument("--A", default="240,-233.0")', 1)
+_spec = 'spec = next(d for d in scenario.drones if d.name == "Drone3")'
+assert _spec in head
+head = head.replace(_spec, 'VEH = "SimpleFlight" if args.drone == "Drone1" else args.drone      # the simulator\'s name for that vehicle\nspec = next(d for d in scenario.drones if d.name == args.drone)', 1)
+head = head.replace('AirSimVehicleAdapter("Drone3")', 'AirSimVehicleAdapter(VEH)')
+head = head.replace('drone_name="Drone3"', 'drone_name=args.drone').replace('AgentLink(bus, "Drone3")', 'AgentLink(bus, args.drone)')
+head = head.replace('cl.simGetCollisionInfo("Drone3")', 'cl.simGetCollisionInfo(VEH)')
+tail = tail.replace('simGetVehiclePose("Drone3")', 'simGetVehiclePose(VEH)').replace('simSetVehiclePose(pose, True, "Drone3")', 'simSetVehiclePose(pose, True, VEH)')
+assert '"Drone3"' not in head.split('spec = next')[1] and '"Drone3"' not in tail
 out_name = "live_random.py"
 if os.environ.get("AUTONOMOUS") == "1":
     # autonomous crowd: cars change lanes by themselves, pedestrians roam the whole street area (crossing the road) choosing their own goals
